@@ -27,6 +27,9 @@ const tractLayer = L.layerGroup().addTo(map);
 const selectedTracts = new Set();
 const tractLayersById = new Map();
 let currentTractGeoJson = null;
+const selectedCounties = new Set();
+const countyLayersById = new Map();
+let currentCountyGeoJson = null;
 
 // The color cache is used to store colors for each ethnicity label
 const colorCache = {};
@@ -173,6 +176,61 @@ function getTractSelectionStyle() {
   };
 }
 
+function getCountySelectionStyle() {
+  return {
+    color: "#e65c00",
+    fillColor: "#ffbf00",
+    fillOpacity: colorOverlayEnabled ? 0.8 : 0,
+    weight: 2
+  };
+}
+
+function updateCountyCombineControls() {
+  const toggle = document.getElementById("combineCountiesToggle");
+  const status = document.getElementById("combineCountyStatus");
+  const clearButton = document.getElementById("clearCountySelection");
+  const available = viewStack.length === 2;
+
+  toggle.disabled = !available;
+  clearButton.hidden = selectedCounties.size === 0;
+  if (!available) {
+    toggle.checked = false;
+    status.textContent = "Select a state to combine counties.";
+  } else if (selectedCounties.size > 0) {
+    const countLabel = selectedCounties.size === 1 ? "county" : "counties";
+    status.textContent = `${selectedCounties.size} ${countLabel} selected. Click to add or remove.`;
+  } else {
+    status.textContent = toggle.checked
+      ? "Click counties on the map to combine them."
+      : "Turn on to select multiple counties.";
+  }
+}
+
+function clearCountySelection(restoreDetails = true) {
+  selectedCounties.forEach(countyId => {
+    const layer = countyLayersById.get(countyId);
+    if (layer && currentCountyGeoJson) currentCountyGeoJson.resetStyle(layer);
+  });
+  selectedCounties.clear();
+  updateCountyCombineControls();
+  if (restoreDetails && viewStack.length === 2) showDetails(viewStack[1], "state");
+}
+
+function toggleCountySelection(countyId) {
+  const layer = countyLayersById.get(countyId);
+  if (selectedCounties.has(countyId)) {
+    selectedCounties.delete(countyId);
+    if (layer && currentCountyGeoJson) currentCountyGeoJson.resetStyle(layer);
+  } else {
+    selectedCounties.add(countyId);
+    if (layer) layer.setStyle(getCountySelectionStyle());
+  }
+
+  updateCountyCombineControls();
+  if (selectedCounties.size > 0) showCombinedCountyDetails();
+  else if (viewStack.length === 2) showDetails(viewStack[1], "state");
+}
+
 function updateCombineControls() {
   const toggle = document.getElementById("combineTractsToggle");
   const status = document.getElementById("combineSelectionStatus");
@@ -191,6 +249,57 @@ function updateCombineControls() {
       ? "Click tracts on the map to combine them."
       : "Turn on to select multiple tracts.";
   }
+}
+
+function aggregateGeographies(geoIds, dataMap, ageDataMap, incomeDataMap, geographyType) {
+  const labels = new Map();
+  const ageData = {};
+  let totalPopulation = 0;
+
+  geoIds.forEach(geoId => {
+    const geoData = dataMap[geoId];
+    if (!geoData) return;
+
+    totalPopulation += Number(geoData.total_geo_pop) || 0;
+    geoData.details.forEach(detail => {
+      const group = labels.get(detail.label) || { pop: 0, alonePopulation: 0 };
+      const population = Number(detail.pop) || 0;
+      group.pop += population;
+      group.alonePopulation += population * (Number(detail.percent_alone) || 0) / 100;
+      labels.set(detail.label, group);
+    });
+
+    const geoAge = ageDataMap[geoId];
+    if (geoAge) {
+      Object.entries(geoAge).forEach(([key, value]) => {
+        if (key !== "name") ageData[key] = (ageData[key] || 0) + (Number(value) || 0);
+      });
+    }
+  });
+
+  const details = Array.from(labels, ([label, group]) => ({
+    label,
+    pop: group.pop,
+    percent_alone: group.pop ? Math.round(group.alonePopulation / group.pop * 1000) / 10 : 0,
+    percent_of_geo: totalPopulation ? Math.round(group.pop / totalPopulation * 1000) / 10 : 0
+  })).sort((a, b) => b.pop - a.pop);
+  const geographyName = geoIds.length === 1
+    ? geographyType
+    : geographyType === "county" ? "counties" : "tracts";
+
+  return {
+    data: {
+      name: `Combined ${geoIds.length} ${geographyName}`,
+      mce: details.length ? details[0].label : "No data",
+      total_geo_pop: totalPopulation,
+      details
+    },
+    ageData: Object.keys(ageData).length ? ageData : null,
+    incomeData: geoIds.length === 1 ? incomeDataMap[geoIds[0]] || null : null,
+    incomeNote: geoIds.length > 1
+      ? `Median income is not combined because ${geographyType} medians cannot be added or averaged accurately.`
+      : null
+  };
 }
 
 function clearTractSelection(restoreDetails = true) {
@@ -220,57 +329,33 @@ function toggleTractSelection(tractId) {
 
 function buildCombinedTractData() {
   const parentKey = viewStack[2];
-  const tractDataMap = dataCache.tracts[parentKey] || {};
-  const ageDataMap = dataCache.tractsAge[parentKey] || {};
-  const labels = new Map();
-  const ageData = {};
-  let totalPopulation = 0;
+  return aggregateGeographies(
+    Array.from(selectedTracts),
+    dataCache.tracts[parentKey] || {},
+    dataCache.tractsAge[parentKey] || {},
+    dataCache.tractsIncome[parentKey] || {},
+    "tract"
+  );
+}
 
-  selectedTracts.forEach(tractId => {
-    const tractData = tractDataMap[tractId];
-    if (!tractData) return;
-
-    totalPopulation += Number(tractData.total_geo_pop) || 0;
-    tractData.details.forEach(detail => {
-      const group = labels.get(detail.label) || { pop: 0, alonePopulation: 0 };
-      const population = Number(detail.pop) || 0;
-      group.pop += population;
-      group.alonePopulation += population * (Number(detail.percent_alone) || 0) / 100;
-      labels.set(detail.label, group);
-    });
-
-    const tractAge = ageDataMap[tractId];
-    if (tractAge) {
-      Object.entries(tractAge).forEach(([key, value]) => {
-        if (key !== "name") ageData[key] = (ageData[key] || 0) + (Number(value) || 0);
-      });
-    }
-  });
-
-  const details = Array.from(labels, ([label, group]) => ({
-    label,
-    pop: group.pop,
-    percent_alone: group.pop ? Math.round(group.alonePopulation / group.pop * 1000) / 10 : 0,
-    percent_of_geo: totalPopulation ? Math.round(group.pop / totalPopulation * 1000) / 10 : 0
-  })).sort((a, b) => b.pop - a.pop);
-
-  return {
-    data: {
-      name: `Combined ${selectedTracts.size} tract${selectedTracts.size === 1 ? "" : "s"}`,
-      mce: details.length ? details[0].label : "No data",
-      total_geo_pop: totalPopulation,
-      details
-    },
-    ageData: Object.keys(ageData).length ? ageData : null,
-    incomeData: selectedTracts.size === 1
-      ? (dataCache.tractsIncome[parentKey] || {})[Array.from(selectedTracts)[0]] || null
-      : null
-  };
+function buildCombinedCountyData() {
+  const stateFips = viewStack[1];
+  return aggregateGeographies(
+    Array.from(selectedCounties),
+    dataCache.counties[stateFips] || {},
+    dataCache.countiesAge[stateFips] || {},
+    dataCache.countiesIncome[stateFips] || {},
+    "county"
+  );
 }
 
 function showCombinedTractDetails() {
   const combined = buildCombinedTractData();
   showDetails(null, "tract", combined);
+}
+
+function showCombinedCountyDetails() {
+  showDetails(null, "county", buildCombinedCountyData());
 }
 
 function restoreCurrentDetails() {
@@ -305,6 +390,12 @@ document.getElementById("countySearch").addEventListener("input", async (e) => {
 
   if (opt) {
     const coFips = opt.dataset.id;
+    if (document.getElementById("combineCountiesToggle").checked) {
+      findAndZoom(countyLayer, "COUNTYFP", coFips.slice(-3));
+      toggleCountySelection(coFips);
+      return;
+    }
+
     const stFips = coFips.substring(0, 2);
     
     viewStack.length = 0;
@@ -427,9 +518,11 @@ function syncSearchUI() {
   }
 
   updateCombineControls();
+  updateCountyCombineControls();
 }
 
 async function goBack() {
+  clearCountySelection(false);
   viewStack.pop();
   const target = viewStack[viewStack.length - 1];
 
@@ -601,6 +694,10 @@ async function initStateMap() {
 async function loadCountyLevel(stateFips) {
   try {
     clearTractSelection(false);
+    clearCountySelection(false);
+    countyLayersById.clear();
+    currentCountyGeoJson = null;
+    countyLayer.clearLayers();
     stateLayer.clearLayers();
 
     const geoResp = await fetch(`static/data/counties/${stateFips}.geojson`);
@@ -627,8 +724,13 @@ async function loadCountyLevel(stateFips) {
         });
         if (!countyData) return;
 
+        countyLayersById.set(fullCoID, layer);
         layer.on('click', (e) => {
           L.DomEvent.stopPropagation(e);
+          if (document.getElementById("combineCountiesToggle").checked) {
+            toggleCountySelection(fullCoID);
+            return;
+          }
           viewStack.push(fullCoID);
           syncSearchUI();
           updateBackButton();
@@ -645,10 +747,12 @@ async function loadCountyLevel(stateFips) {
           this.bringToFront();
         });
         layer.on('mouseout', function (e) {
-          geojson.resetStyle(this);
+          if (selectedCounties.has(fullCoID)) this.setStyle(getCountySelectionStyle());
+          else geojson.resetStyle(this);
         });
       }
     }).addTo(countyLayer);
+    currentCountyGeoJson = geojson;
     map.fitBounds(geojson.getBounds());
     handleVisibility();
   } catch (err) {
@@ -658,6 +762,9 @@ async function loadCountyLevel(stateFips) {
 
 async function loadTractLevel(coFips) {
   try {
+    clearCountySelection(false);
+    countyLayersById.clear();
+    currentCountyGeoJson = null;
     clearTractSelection(false);
     tractLayersById.clear();
     currentTractGeoJson = null;
@@ -860,10 +967,10 @@ function showDetails(geoId, type, combinedData = null) {
                 </table>
             </div>
         `;
-    } else if (combinedData && selectedTracts.size > 1) {
+    } else if (combinedData && combinedData.incomeNote) {
         incomeHtml = `
             <p style="margin-bottom: 15px; color: #666;">
-                Median income is not combined because tract medians cannot be added or averaged accurately.
+                ${combinedData.incomeNote}
             </p>
         `;
     }
@@ -1219,6 +1326,9 @@ function updateMapStyles() {
                 if (!data) return;
 
                 layer.setStyle(getFeatureStyle(layer.feature, level));
+                if (level === 2 && selectedCounties.has(id)) {
+                    layer.setStyle(getCountySelectionStyle());
+                }
                 if (level === 3 && selectedTracts.has(id)) {
                     layer.setStyle(getTractSelectionStyle());
                 }
@@ -1481,12 +1591,20 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     updateCombineControls();
+    updateCountyCombineControls();
     document.getElementById("combineTractsToggle").addEventListener("change", (e) => {
         if (!e.target.checked) clearTractSelection();
         else updateCombineControls();
     });
     document.getElementById("clearTractSelection").addEventListener("click", () => {
         clearTractSelection();
+    });
+    document.getElementById("combineCountiesToggle").addEventListener("change", (e) => {
+        if (!e.target.checked) clearCountySelection();
+        else updateCountyCombineControls();
+    });
+    document.getElementById("clearCountySelection").addEventListener("click", () => {
+        clearCountySelection();
     });
 
     document.getElementById("togglePanel").addEventListener("click", (e) => {

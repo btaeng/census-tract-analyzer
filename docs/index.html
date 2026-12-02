@@ -18,17 +18,23 @@
         <label>County</label>
         <input list="countyList" id="countySearch" placeholder="Select a state first..." disabled>
         <datalist id="countyList"></datalist>
+        <label class="combine-geographies-label">
+          <input type="checkbox" id="combineCountiesToggle" disabled>
+          Combine counties
+        </label>
+        <span id="combineCountyStatus" class="combine-selection-status" aria-live="polite">Select a state to combine counties.</span>
+        <button id="clearCountySelection" class="combine-selection-clear" type="button" hidden>Clear selection</button>
       </div>
       <div class="search-group">
         <label>Tract</label>
         <input list="tractList" id="tractSearch" placeholder="Select a county first..." disabled>
         <datalist id="tractList"></datalist>
-        <label class="combine-tracts-label">
+        <label class="combine-geographies-label">
           <input type="checkbox" id="combineTractsToggle" disabled>
           Combine tracts
         </label>
-        <span id="combineSelectionStatus" aria-live="polite">Select a county to combine tracts.</span>
-        <button id="clearTractSelection" type="button" hidden>Clear selection</button>
+        <span id="combineSelectionStatus" class="combine-selection-status" aria-live="polite">Select a county to combine tracts.</span>
+        <button id="clearTractSelection" class="combine-selection-clear" type="button" hidden>Clear selection</button>
       </div>
       <div class="search-group">
         <label>Heatmap Ethnicity</label>
